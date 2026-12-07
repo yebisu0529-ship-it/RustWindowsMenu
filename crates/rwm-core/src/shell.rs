@@ -23,7 +23,7 @@ use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
-use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::System::Ole::{IObjectWithSite, OleInitialize, OleUninitialize};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TPM_LEFTALIGN, TPM_NOANIMATION, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN, WM_DRAWITEM,
     WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
 };
-use windows_core::{w, Interface, PCSTR, PCWSTR, PSTR, PWSTR};
+use windows_core::{w, IUnknown, Interface, PCSTR, PCWSTR, PSTR, PWSTR};
 
 use crate::config::RwmConfig;
 use crate::fasthash::FastHasher;
@@ -602,8 +602,29 @@ pub struct InspectedMenuItem {
     pub children: Vec<InspectedMenuItem>,
 }
 
+struct SiteGuard(IObjectWithSite);
+
+impl SiteGuard {
+    fn attach(menu: &IContextMenu, site: &IShellView) -> Option<Self> {
+        let obj: IObjectWithSite = menu.cast().ok()?;
+        if unsafe { obj.GetSite::<IUnknown>() }.is_ok() {
+            return None;
+        }
+        let site_unk: IUnknown = site.cast().ok()?;
+        unsafe { obj.SetSite(&site_unk) }.ok()?;
+        Some(Self(obj))
+    }
+}
+
+impl Drop for SiteGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { self.0.SetSite(None) };
+    }
+}
+
 pub struct NativeMenu {
-    // Release COM handlers before destroying the `HMENU` they populated.
+    // Clear any attached view site and release COM handlers before destroying the HMENU.
+    _site: Option<SiteGuard>,
     menu: IContextMenu,
     menu2: Option<IContextMenu2>,
     menu3: Option<IContextMenu3>,
@@ -639,7 +660,8 @@ impl NativeMenu {
                 }
             }
         };
-        Self::query(menu, selection)
+        let site = SiteGuard::attach(&menu, sv);
+        Self::query_with_site(menu, selection, site)
     }
 
     pub fn build_from_paths(
@@ -662,6 +684,14 @@ impl NativeMenu {
     }
 
     pub(crate) fn query(menu: IContextMenu, selection: SelectionKey) -> Result<Self, ShellError> {
+        Self::query_with_site(menu, selection, None)
+    }
+
+    fn query_with_site(
+        menu: IContextMenu,
+        selection: SelectionKey,
+        site: Option<SiteGuard>,
+    ) -> Result<Self, ShellError> {
         let hmenu = OwnedMenu::create_popup()?;
         let cmf = CMF_NORMAL
             | CMF_EXPLORE
@@ -682,6 +712,7 @@ impl NativeMenu {
         let menu2 = menu.cast().ok();
         let menu3 = menu.cast().ok();
         Ok(Self {
+            _site: site,
             menu,
             menu2,
             menu3,
@@ -1577,5 +1608,322 @@ mod tests {
                 format!("{CUSTOMIZE_MENU_CMD_ID}:{}", customize_menu_label()),
             ]
         );
+    }
+
+    #[test]
+    #[ignore = "requires a local Windows desktop to host IExplorerBrowser"]
+    fn owned_explorer_browser_new_folder_enters_inline_rename() {
+        use std::sync::Once;
+        use windows::Win32::Foundation::TRUE;
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+        use windows::Win32::UI::Shell::SVUIA_ACTIVATE_FOCUS;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DefWindowProcW, EnumChildWindows, GetClassNameW, GetWindowTextW, IsWindowVisible,
+            RegisterClassW, SetForegroundWindow, ShowWindow, SW_SHOW, WNDCLASSW,
+            WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+
+        struct TempDirGuard(PathBuf);
+        impl TempDirGuard {
+            fn new(case_name: &str) -> Self {
+                let dir = std::env::temp_dir()
+                    .join(format!("rwm_new_item_test_{}_{}", std::process::id(), case_name));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).expect("create test temp dir");
+                Self(dir)
+            }
+        }
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn hwnd_class(hwnd: HWND) -> String {
+            if hwnd.is_invalid() {
+                return String::new();
+            }
+            let mut buf = [0u16; 128];
+            let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+            if len <= 0 {
+                String::new()
+            } else {
+                String::from_utf16_lossy(&buf[..len as usize])
+            }
+        }
+
+        fn hwnd_text(hwnd: HWND) -> String {
+            if hwnd.is_invalid() {
+                return String::new();
+            }
+            let mut buf = [0u16; 256];
+            let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+            if len <= 0 {
+                String::new()
+            } else {
+                String::from_utf16_lossy(&buf[..len as usize])
+            }
+        }
+
+        fn enum_descendants(parent: HWND) -> Vec<HWND> {
+            unsafe extern "system" fn collect(
+                hwnd: HWND,
+                lparam: LPARAM,
+            ) -> windows::Win32::Foundation::BOOL {
+                let out = &mut *(lparam.0 as *mut Vec<HWND>);
+                out.push(hwnd);
+                TRUE
+            }
+            let mut out = Vec::new();
+            let _ = unsafe {
+                EnumChildWindows(
+                    parent,
+                    Some(collect),
+                    LPARAM(&mut out as *mut Vec<HWND> as isize),
+                )
+            };
+            out
+        }
+
+        fn detect_inline_edit(defview: HWND) -> Option<(String, bool)> {
+            let focus = unsafe { GetFocus() };
+            for child in enum_descendants(defview) {
+                if unsafe { IsWindowVisible(child) }.as_bool()
+                    && hwnd_class(child).eq_ignore_ascii_case("Edit")
+                {
+                    return Some((hwnd_text(child), child == focus));
+                }
+            }
+            (!focus.is_invalid() && hwnd_class(focus).eq_ignore_ascii_case("Edit"))
+                .then(|| (hwnd_text(focus), true))
+        }
+
+        struct VisibleBrowserHost {
+            hwnd: HWND,
+            browser: IExplorerBrowser,
+            view: IShellView,
+            defview: HWND,
+        }
+
+        impl VisibleBrowserHost {
+            unsafe extern "system" fn wnd_proc(
+                hwnd: HWND,
+                msg: u32,
+                wparam: WPARAM,
+                lparam: LPARAM,
+            ) -> LRESULT {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+
+            fn open(folder: &OwnedPidl) -> Result<Self, ShellError> {
+                static CLASS_ONCE: Once = Once::new();
+                let instance = unsafe { GetModuleHandleW(None)? };
+                let class_name = w!("RwmInlineRenameTestHost");
+                CLASS_ONCE.call_once(|| {
+                    let wc = WNDCLASSW {
+                        lpfnWndProc: Some(Self::wnd_proc),
+                        hInstance: instance.into(),
+                        lpszClassName: class_name,
+                        ..Default::default()
+                    };
+                    unsafe {
+                        RegisterClassW(&wc);
+                    }
+                });
+                let hwnd = unsafe {
+                    CreateWindowExW(
+                        Default::default(),
+                        class_name,
+                        w!("RustWindowsMenu inline rename test"),
+                        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                        60,
+                        60,
+                        640,
+                        480,
+                        HWND::default(),
+                        HMENU::default(),
+                        instance,
+                        None,
+                    )?
+                };
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+                let browser: IExplorerBrowser =
+                    unsafe { CoCreateInstance(&ExplorerBrowser, None, CLSCTX_INPROC_SERVER)? };
+                let rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 640,
+                    bottom: 480,
+                };
+                unsafe {
+                    browser.Initialize(hwnd, &rect, None)?;
+                    browser.SetOptions(EBO_NOPERSISTVIEWSTATE)?;
+                    browser.BrowseToIDList(folder.as_ptr(), SBSP_ABSOLUTE)?;
+                }
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let view = loop {
+                    pump_messages();
+                    match unsafe { browser.GetCurrentView::<IShellView>() } {
+                        Ok(view) => break view,
+                        Err(e) if Instant::now() >= deadline => {
+                            unsafe {
+                                let _ = browser.Destroy();
+                                let _ = DestroyWindow(hwnd);
+                            }
+                            return Err(e.into());
+                        }
+                        Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                    }
+                };
+                let defview = unsafe { view.GetWindow()? };
+                let _ = unsafe { view.UIActivate(SVUIA_ACTIVATE_FOCUS.0 as u32) };
+                let find_direct_ui = || {
+                    enum_descendants(defview)
+                        .into_iter()
+                        .find(|&h| hwnd_class(h).eq_ignore_ascii_case("DirectUIHWND"))
+                };
+                let mut direct_ui = find_direct_ui();
+                let wait_child = Instant::now() + Duration::from_millis(500);
+                while direct_ui.is_none() && Instant::now() < wait_child {
+                    pump_messages();
+                    direct_ui = find_direct_ui();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let _ = unsafe { SetFocus(direct_ui.unwrap_or(defview)) };
+                let settle = Instant::now() + Duration::from_millis(150);
+                while Instant::now() < settle {
+                    pump_messages();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(Self {
+                    hwnd,
+                    browser,
+                    view,
+                    defview,
+                })
+            }
+        }
+
+        impl Drop for VisibleBrowserHost {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = self.browser.Destroy();
+                    let _ = DestroyWindow(self.hwnd);
+                }
+                pump_messages();
+            }
+        }
+
+        fn find_new_submenu_item<'a>(
+            items: &'a [InspectedMenuItem],
+            verb: &str,
+        ) -> Option<&'a InspectedMenuItem> {
+            let new_submenu = items.iter().find(|item| {
+                item.is_submenu
+                    && item.children.iter().any(|child| {
+                        child
+                            .canonical_verb
+                            .as_deref()
+                            .is_some_and(|v| v.eq_ignore_ascii_case("NewFolder"))
+                    })
+            })?;
+            new_submenu.children.iter().find(|child| {
+                child
+                    .canonical_verb
+                    .as_deref()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(verb))
+            })
+        }
+
+        fn run_new_item_case(case_name: &str, verb: &str, expect_dir: bool) -> bool {
+            let dir = TempDirGuard::new(case_name);
+            let folder_pidl = OwnedPidl::parse(&dir.0).unwrap();
+            let host = VisibleBrowserHost::open(&folder_pidl).unwrap();
+            let view2: IFolderView2 = host.view.cast().unwrap();
+            let mut menu =
+                NativeMenu::build_from_view(&host.view, Some(&view2), true, false).unwrap();
+
+            let site_probe: IObjectWithSite = menu.menu.cast().unwrap();
+            assert!(
+                unsafe { site_probe.GetSite::<IUnknown>() }.is_ok(),
+                "background context menu must hold view site while NativeMenu is live"
+            );
+
+            menu.apply_customizations(&RwmConfig {
+                hidden_items: vec!["verb:properties".into()],
+                show_customize_entry: true,
+                ..RwmConfig::default()
+            });
+
+            let items = menu.extract_items(true);
+            let Some(target) = find_new_submenu_item(&items, verb) else {
+                drop(menu);
+                assert!(
+                    unsafe { site_probe.GetSite::<IUnknown>() }.is_err(),
+                    "dropping NativeMenu must clear the attached view site"
+                );
+                return false;
+            };
+            let cmd_id = target.w_id;
+
+            let mut anchor = POINT { x: 120, y: 120 };
+            let _ = unsafe { ClientToScreen(host.defview, &mut anchor) };
+            menu.invoke_id(cmd_id, host.defview, (anchor.x, anchor.y))
+                .unwrap();
+            drop(menu);
+            assert!(
+                unsafe { site_probe.GetSite::<IUnknown>() }.is_err(),
+                "dropping NativeMenu must clear the attached view site"
+            );
+
+            let mut edit_state = None;
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < deadline {
+                pump_messages();
+                if let Some(found) = detect_inline_edit(host.defview) {
+                    edit_state = Some(found);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let (edit_text, focused) = edit_state.unwrap_or_else(|| {
+                panic!("invoking {verb} did not enter inline rename within 1500 ms")
+            });
+            assert!(focused, "inline Edit control for {verb} must hold focus");
+
+            let entries: Vec<_> = std::fs::read_dir(&dir.0)
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .collect();
+            assert_eq!(entries.len(), 1, "expected exactly 1 created entry for {verb}");
+            let created_type = entries[0].file_type().unwrap();
+            assert_eq!(
+                created_type.is_dir(),
+                expect_dir,
+                "unexpected created entry type for {verb}"
+            );
+            let created_name = entries[0].file_name().to_string_lossy().into_owned();
+            if expect_dir {
+                assert_eq!(edit_text, created_name);
+            } else {
+                assert!(
+                    !edit_text.is_empty() && created_name.starts_with(&edit_text),
+                    "edit_text={edit_text:?} did not match created file {created_name:?}"
+                );
+            }
+            true
+        }
+
+        let _ole = OleGuard::initialize().unwrap();
+        assert!(
+            run_new_item_case("folder", "NewFolder", true),
+            "NewFolder verb must exist in the background New submenu"
+        );
+        let _ = run_new_item_case("txt", ".txt", false);
     }
 }
