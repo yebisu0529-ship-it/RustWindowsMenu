@@ -1,4 +1,4 @@
-# RustWindowsMenu (`rwm`) v0.4.1
+# RustWindowsMenu (`rwm`) v0.4.2
 
 [English](README.md) | **日本語**
 
@@ -25,7 +25,7 @@ Windows 11 のエクスプローラーでファイルを右クリックすると
 
 ### 方法 A: リリース ZIP を使う (推奨)
 
-1. [GitHub Releases](https://github.com/yebisu0529-ship-it/RustWindowsMenu/releases/latest) から `RustWindowsMenu-v0.4.1-x86_64-pc-windows-msvc.zip` をダウンロードし、`SHA256SUMS.txt` で SHA-256 ハッシュを確認します。
+1. [GitHub Releases](https://github.com/yebisu0529-ship-it/RustWindowsMenu/releases/latest) から `RustWindowsMenu-v0.4.2-x86_64-pc-windows-msvc.zip` をダウンロードし、`SHA256SUMS.txt` で SHA-256 ハッシュを確認します。
 2. ZIP を展開し、**`install.bat`** (または `powershell -ExecutionPolicy Bypass -File .\install.ps1`) を実行します。
    - アップグレード時も `%APPDATA%\RustWindowsMenu\config.toml` (`hidden_items` を含む) は保持されます。
    - アンインストールする場合は **`uninstall.bat`** (または `rwm uninstall`) を実行してください。
@@ -122,6 +122,7 @@ OS 標準項目、MSIX パッケージ動詞、有効なサードパーティ CO
 
 ## リリースハイライト
 
+- **v0.4.2 (「新規作成」インライン名前変更の修正):** `NativeMenu::build_from_view` が取得する `IContextMenu` へ `IObjectWithSite::SetSite` で親の `IShellView` を紐付け、メニュー破棄時に `SetSite(None)` で解除する `SiteGuard` を導入しました。背景メニュー加速と `hidden_items` カスタマイズを維持したまま、**「新規作成 > フォルダー」** や **「新規作成 > テキスト ドキュメント」** の作成直後に標準メニューと同じ名前入力状態へ移行します ([#1](https://github.com/yebisu0529-ship-it/RustWindowsMenu/issues/1))。
 - **v0.4.1 (ポップアップフォーカス制御・二重表示修正・IPC / インストーラー強化):** `1x1` 透過レイヤードオーナー、フォーカス監視、非フォアグラウンド時のスコープ限定フック、`CancelMenu.v3` によりメニューの消え残り・同時表示を解消。PID 管理スロットロック、シーケンス検証付き `ClaimShow`、対象検証付きの「名前の変更 (`Protocol::EditLabel`)」、構文エラー時の `config.toml` 上書き保護、`install`/`uninstall` 時の `--ui` クローズ、v0.1 設定の自動バックアップ移行 (`config.v01.bak.toml`)、アンインストール時の `current.json` および親ディレクトリのリパースポイント検証を実装しました。
 - **v0.4.0 (管理 GUI とトレイアイコン):** 右クリックの **「メニューをカスタマイズ (RWM)...」**、`rwm ui`、3 タブ構成のダーク/ライト対応ネイティブ Win32 GUI、区切り線自動整理、シェル拡張の計測・ブロック、`rwm-host.exe` トレイ常駐を追加しました。
 - **v0.3.0 (投機キャッシュ基盤と最適化):** `rwm-host.exe` の Menu STA スレッド (`CacheCore`: LRU + TTL + クリップボード変更検知)、共有メモリ `ABI v3`、ホバー/選択/`t=0 ms` プリフェッチ、`FastHasher`、`WarmDllPin`、デスクトップシェル経由の常駐起動 (`IShellDispatch2::ShellExecute`)、`rwm optimize`、`Shell_TrayWnd` 経由のエクスプローラー再起動を実装しました。

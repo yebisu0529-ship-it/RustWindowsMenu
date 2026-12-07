@@ -1,4 +1,4 @@
-# RustWindowsMenu v0.4.1 configuration
+# RustWindowsMenu v0.4.2 configuration
 # Copy to %APPDATA%\RustWindowsMenu\config.toml or run `rwm config init`.
 # Emergency kill switch: create an empty file at %LOCALAPPDATA%\RustWindowsMenu\DISABLE_HOOK.
 

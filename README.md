@@ -1,4 +1,4 @@
-# RustWindowsMenu (`rwm`) v0.4.1
+# RustWindowsMenu (`rwm`) v0.4.2
 
 **English** | [日本語](README.ja.md)
 
@@ -25,7 +25,7 @@ Right-clicking a file in Windows 11 File Explorer builds the context menu synchr
 
 ### Option A: Prebuilt Release ZIP (Recommended)
 
-1. Download `RustWindowsMenu-v0.4.1-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/yebisu0529-ship-it/RustWindowsMenu/releases/latest) and verify its SHA-256 checksum against `SHA256SUMS.txt`.
+1. Download `RustWindowsMenu-v0.4.2-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/yebisu0529-ship-it/RustWindowsMenu/releases/latest) and verify its SHA-256 checksum against `SHA256SUMS.txt`.
 2. Extract the archive and run **`install.bat`** (or `powershell -ExecutionPolicy Bypass -File .\install.ps1`).
    - Your existing `%APPDATA%\RustWindowsMenu\config.toml` (including `hidden_items`) is preserved on upgrade.
    - To uninstall later, run **`uninstall.bat`** (or `rwm uninstall`).
@@ -122,6 +122,7 @@ Verified with a custom `GlobalAlloc` counter harness in [crates/rwm-core/tests/h
 
 ## Release Highlights
 
+- **v0.4.2 (New Menu Inline Rename Fix):** Attaches the active `IShellView` as the `IObjectWithSite` site on view-owned `IContextMenu` instances via `SiteGuard` RAII in `NativeMenu::build_from_view` and clears it with `SetSite(None)` on drop before releasing COM handles. Fixes **New > Folder** (and other **New** submenu items such as **New > Text Document**) not entering inline rename mode while keeping background menu acceleration and `hidden_items` customization intact ([#1](https://github.com/yebisu0529-ship-it/RustWindowsMenu/issues/1)).
 - **v0.4.1 (Popup Focus, Single-Menu Fix, IPC & Installer Hardening):** Fixed stuck and duplicate context menus via the `1x1` transparent layered owner, foreground watchdog, scoped non-foreground fallback hooks, and `CancelMenu.v3`. Switched IPC slot locks to PID-tagged ownership with dead-process recovery and safe host-restart reuse, added `ClaimShow` sequence validation and target-verified inline Rename (`Protocol::EditLabel`), protected `config.toml` against silent overwrites on syntax errors, closed open `--ui` windows during upgrade/uninstall, added v0.1 config backup migration (`config.v01.bak.toml`), and enforced strict `current.json` + ancestor reparse-point checks before uninstall deletion.
 - **v0.4.0 (Context Menu Manager GUI & Tray Icon):** Added right-click **Customize Menu (RWM)...**, `rwm ui`, 3-tab dark/light native Win32 GUI, orphan separator pruning, handler latency profiling/blocking, and the `rwm-host.exe` system tray icon.
 - **v0.3.0 (Speculative Off-Thread Cache & Zero-Alloc Hotpaths):** Added dedicated `rwm-host.exe` Menu STA thread with `LRU + TTL + clipboard-sequence` caching (`CacheCore`), lock-free shared-memory `ABI v3`, hover/selection/`t=0 ms` prefetch, `FastHasher`, `WarmDllPin`, desktop-shell host launch (`IShellDispatch2::ShellExecute`), `rwm optimize`, and polite `Shell_TrayWnd` restart handling.
